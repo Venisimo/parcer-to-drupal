@@ -41,12 +41,13 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const axios_1 = __importDefault(require("axios"));
 const html_content_extractor_1 = require("../parsers/html_content_extractor");
+const http_fetcher_1 = require("../http_fetcher");
 class TestDataProvider {
     constructor(filePaths) {
         this.files = filePaths;
     }
     async fetchArticles() {
-        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q;
+        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s;
         const articles = [];
         for (const f of this.files) {
             const full = path.resolve(f);
@@ -80,7 +81,10 @@ class TestDataProvider {
             // If content is missing, try to fetch and parse the page to fill content (and possibly other fields)
             if (!article.content && article.url && /^https?:\/\//i.test(article.url)) {
                 try {
-                    const html = (await axios_1.default.get(article.url, { headers: { 'User-Agent': 'Firenotes-Drupal-Parser/1.1' } })).data;
+                    const resp = await axios_1.default.get(article.url, { headers: { 'User-Agent': 'Firenotes-Drupal-Parser/1.1' }, responseType: 'arraybuffer' });
+                    const buf = Buffer.from(resp.data);
+                    const contentTypeHeader = (resp.headers && resp.headers['content-type']) ? String(resp.headers['content-type']) : undefined;
+                    const html = (0, http_fetcher_1.decodeHtmlFromBuffer)(buf, contentTypeHeader !== null && contentTypeHeader !== void 0 ? contentTypeHeader : null);
                     const extractor = new html_content_extractor_1.HtmlContentExtractor(article.url);
                     const extracted = extractor.extract(article.url, html);
                     // Prefer existing values; fill missing with extracted data
@@ -92,11 +96,18 @@ class TestDataProvider {
                         article.images = (_q = extracted.images) !== null && _q !== void 0 ? _q : [];
                     if ((!article.categories || article.categories.length === 0) && extracted.categories)
                         article.categories = extracted.categories;
-                    // Do not overwrite metatags if already present
+                    // Merge metatags similarly to earlier change: fill missing fields
+                    if (!article.metatags)
+                        article.metatags = {};
+                    if ((!article.metatags.description || article.metatags.description.trim() === '') && ((_r = extracted.metatags) === null || _r === void 0 ? void 0 : _r.description)) {
+                        article.metatags.description = extracted.metatags.description;
+                    }
+                    if ((!article.metatags.keywords || article.metatags.keywords.trim() === '') && ((_s = extracted.metatags) === null || _s === void 0 ? void 0 : _s.keywords)) {
+                        article.metatags.keywords = extracted.metatags.keywords;
+                    }
                 }
                 catch (e) {
                     // Ignore parsing errors while attempting to fetch content
-                    // console.warn(`Detail fetch failed for ${article.url}:`, (e as any).message);
                 }
             }
             articles.push(article);

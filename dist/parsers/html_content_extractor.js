@@ -38,7 +38,7 @@ const cheerio = __importStar(require("cheerio"));
 const url_1 = require("url");
 class HtmlContentExtractor {
     constructor(baseUrl) {
-        this.baseUrl = baseUrl;
+        this.baseUrl = baseUrl || '';
     }
     extract(url, html) {
         const $ = cheerio.load(html);
@@ -85,13 +85,40 @@ class HtmlContentExtractor {
         if (!author) {
             author = $('[rel="author"]').first().text().trim();
         }
-        // Metatags
-        const description = $('meta[name="description"]').attr('content') || $('meta[property="og:description"]').attr('content') || '';
-        const keywords = $('meta[name="keywords"]').attr('content') || $('meta[property="article:keywords"]').attr('content') || '';
-        const metatags = {
-            description: (description || '').trim(),
-            keywords: (keywords || '').trim()
-        };
+        // Metatags — robust extraction (case / attribute tolerant)
+        let description = '';
+        let keywords = '';
+        $('meta').each((_, el) => {
+            const nameAttr = ($(el).attr('name') || '').toLowerCase();
+            const propAttr = ($(el).attr('property') || '').toLowerCase();
+            const itemprop = ($(el).attr('itemprop') || '').toLowerCase();
+            const contentAttr = ($(el).attr('content') || '').trim();
+            if (!contentAttr)
+                return;
+            // description candidates
+            if (!description) {
+                if (nameAttr === 'description' ||
+                    propAttr === 'og:description' ||
+                    nameAttr === 'twitter:description' ||
+                    itemprop === 'description' ||
+                    propAttr === 'article:description') {
+                    description = contentAttr;
+                }
+            }
+            // keywords candidates
+            if (!keywords) {
+                if (nameAttr === 'keywords' ||
+                    propAttr === 'article:keywords' ||
+                    nameAttr === 'article:keywords') {
+                    keywords = contentAttr;
+                }
+            }
+        });
+        const metatags = {};
+        if (description && description.length)
+            metatags.description = description;
+        if (keywords && keywords.length)
+            metatags.keywords = keywords;
         // Categories (best-effort via breadcrumbs/nav or keywords)
         let categories = [];
         const crumbs = $('nav, .breadcrumb, .breadcrumbs').find('a');
@@ -133,7 +160,7 @@ class HtmlContentExtractor {
             url: articleURL,
             title: title || '',
             categories: categories,
-            metatags,
+            metatags: Object.keys(metatags).length ? metatags : undefined,
             content: content || '',
             date_published: date_published,
             author: author || undefined,
