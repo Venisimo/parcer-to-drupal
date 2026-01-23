@@ -40,6 +40,42 @@ const test_data_provider_1 = require("./providers/test_data_provider");
 const json_exporter_1 = require("./export/json_exporter");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+/**
+ * Простая эвристика по URL:
+ * - Принимаем корень сайта ("/").
+ * - Принимаем имена файлов, содержащие суффикс _a перед .html, например:
+ *   - something_a.html
+ *   - something_a_0001.html
+ * Пропускаем страницы с _c.html и прочие служебные/оглавляющие страницы.
+ */
+function isLikelyContentUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string')
+        return false;
+    let parsed = null;
+    try {
+        parsed = new URL(rawUrl);
+    }
+    catch {
+        // Может быть относительный URL — попробуем считать его относительным к firenotes
+        try {
+            parsed = new URL(rawUrl, 'https://firenotes.ru');
+        }
+        catch {
+            return false;
+        }
+    }
+    const pathname = parsed.pathname || '/';
+    if (pathname === '/' || pathname === '')
+        return true;
+    const filename = path.basename(pathname);
+    if (!filename)
+        return false;
+    // Файлы с суффиксом _a, включая _a_0001.html
+    const re = /_a(?:_[0-9]+)*\.html$/i;
+    if (re.test(filename))
+        return true;
+    return false;
+}
 // Simple orchestrator to produce a Drupal-ready JSON export
 async function main() {
     var _a, _b;
@@ -129,37 +165,53 @@ async function main() {
         const extractor = new html_content_extractor_1.HtmlContentExtractor('https://firenotes.ru/');
         console.log(`[firenotes] URLs to parse: ${urls.length}`);
         for (const url of urls) {
+            // Пропускаем URL, которые по шаблону не выглядят как страницы со статьями
+            if (!isLikelyContentUrl(url)) {
+                console.log(`[firenotes] Skipping URL by filename pattern (not content): ${url}`);
+                continue;
+            }
             console.log(`[firenotes] Fetching: ${url}`);
             try {
                 const html = await (0, http_fetcher_1.fetchHtml)(url);
                 if (!html || html.trim() === '') {
-                    console.warn(`Skipped ${url} due to empty HTML from fetch`);
+                    console.warn(`[firenotes] Skipping ${url} — empty HTML returned from fetchHtml`);
                     continue;
                 }
                 // If captcha page was served, skip this URL
                 if ((0, captcha_detector_1.isCaptchaPage)(html)) {
-                    console.warn(`Captcha detected for URL, skipping: ${url}`);
+                    console.warn(`[firenotes] Skipping ${url} — captcha/challenge detected in fetched HTML`);
                     continue;
                 }
                 console.log(`[firenotes] Received HTML for: ${url.length > 60 ? url.substring(0, 60) + '...' : url}`);
-                if (!html || html.trim() === '') {
-                    console.warn(`Skipped ${url} due to empty HTML from fetch`);
+                const article = extractor.extract(url, html);
+                if (!article) {
+                    console.warn(`[firenotes] Skipping ${url} — extractor returned no article object`);
                     continue;
                 }
-                const article = extractor.extract(url, html);
                 console.log(`[firenotes] Article parsed: ${url} -> "${(_b = (_a = article.title) === null || _a === void 0 ? void 0 : _a.slice(0, 60)) !== null && _b !== void 0 ? _b : ''}"`);
                 // Push only if we have a URL and some content or title
-                if (article && article.url && article.content && article.content.trim().length > 0) {
-                    // double-check that content isn't captcha-protected content
-                    if ((0, captcha_detector_1.isCaptchaPage)(article.content)) {
-                        console.warn(`Captcha-like content detected after parsing; skipping: ${url}`);
-                        continue;
-                    }
-                    articles.push(article);
+                if (!article.url || !article.url.toString().trim()) {
+                    console.warn(`[firenotes] Skipping ${url} — parsed article has empty URL`);
+                    continue;
                 }
+                if (!article.content || article.content.trim().length === 0) {
+                    console.warn(`[firenotes] Skipping ${url} — parsed article has empty content`);
+                    // Optionally, you may want to keep pages that have a title and no content; currently we skip them.
+                    continue;
+                }
+                if (!article.title || article.title.trim().length === 0) {
+                    console.warn(`[firenotes] Note: parsed article from ${url} has no title, but will be included because content exists`);
+                }
+                // double-check that content isn't captcha-protected content
+                if ((0, captcha_detector_1.isCaptchaPage)(article.content)) {
+                    console.warn(`[firenotes] Skipping ${url} — captcha-like content detected inside parsed content`);
+                    continue;
+                }
+                // If we reached this point — include article
+                articles.push(article);
             }
             catch (e) {
-                console.warn(`Failed to fetch/parse ${url}:`, e.message);
+                console.warn(`[firenotes] Failed to fetch/parse ${url}:`, e.message || e);
             }
         }
         console.log(`Parsed ${articles.length} article(s) from sitemap.`);
